@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities in aws-waste-finder by email to security@errant.solutions (see also
+Please report suspected vulnerabilities in aws-waste-finder by email to security@support.errant.solutions (see also
 https://errant.solutions/.well-known/security.txt). Include the version (`aws-waste-finder --version`), what you
 ran, and what you expected to happen. Please do not open a public issue for a vulnerability.
 
