@@ -258,7 +258,7 @@ def find_waste(session, region, snapshot_days, idle_days=7, prices=PRICES):
     def log_groups():
         logs = session.client("logs", region_name=region)
         for g in pages(logs, "describe_log_groups", "logGroups"):
-            stored = g.get("storedBytes", 0) or 0
+            stored = g.get("storedBytes") or 0
             if stored == 0:
                 f["empty_log_groups"].append({"name": g["logGroupName"], "estimated_monthly_usd": 0})
             elif not g.get("retentionInDays"):
