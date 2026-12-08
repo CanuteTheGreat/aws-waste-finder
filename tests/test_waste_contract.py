@@ -553,6 +553,12 @@ class TestMainRegionsAndErrors(unittest.TestCase):
         self.assertEqual(json.loads(out)["region_errors"],
                          {"bad1": "Unknown: " + str(bad), "bad2": "Unknown: " + str(no_error_key)})
 
+    def test_json_output_is_indented_by_two_spaces(self):
+        code, out, err = run_main(self.m, ["--json", "--region", "r"], find=lambda *a: findings_for(self.m))
+        doc = json.loads(out)
+        self.assertEqual(out, json.dumps(doc, indent=2, default=str) + "\n")
+        self.assertIn('\n  "region_errors"', out)
+
     def test_region_errors_are_printed_in_the_human_report(self):
         def find(session, region, *a):
             if region == "good":
