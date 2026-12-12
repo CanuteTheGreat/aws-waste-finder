@@ -582,6 +582,16 @@ class TestMainRegionsAndErrors(unittest.TestCase):
         code, out, err = run_main(self.m, ["--region", "r"], find=find)
         self.assertEqual((code, out, err), (2, "", "ERROR: AWS API call failed (Unknown): %s\n" % bad))
 
+    def test_single_region_client_error_with_no_error_dict_at_all(self):
+        # a ClientError whose response has no "Error" key (x__main__mutmut_302 made .get("Error", None) crash
+        # with AttributeError -> exit 3): still exit 2 and the Unknown code, message = the exception text
+        bad = botocore.exceptions.ClientError({}, "DescribeVolumes")
+
+        def find(*a):
+            raise bad
+        code, out, err = run_main(self.m, ["--region", "r"], find=find)
+        self.assertEqual((code, out, err), (2, "", "ERROR: AWS API call failed (Unknown): %s\n" % bad))
+
     def test_no_credentials_and_no_region_messages(self):
         def find(*a):
             raise botocore.exceptions.NoCredentialsError()
