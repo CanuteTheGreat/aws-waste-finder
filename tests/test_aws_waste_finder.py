@@ -67,7 +67,11 @@ def tearDownModule():
         SERVER.stop()
         return
     SERVER.terminate()
-    SERVER.wait(10)
+    try:
+        SERVER.wait(60)  # a starved shared runner can take far longer than 10 s to reap the server
+    except subprocess.TimeoutExpired:
+        SERVER.kill()
+        SERVER.wait()
 
 
 def base_env(**extra):
@@ -92,7 +96,7 @@ def client(service, region=REGION):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        urllib.request.urlopen(urllib.request.Request(ENDPOINT + "/moto-api/reset", method="POST"), timeout=10)
+        urllib.request.urlopen(urllib.request.Request(ENDPOINT + "/moto-api/reset", method="POST"), timeout=120)
         self.ec2 = client("ec2")
         self.ami = self.ec2.describe_images()["Images"][0]["ImageId"]
 
