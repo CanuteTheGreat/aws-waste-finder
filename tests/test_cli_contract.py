@@ -57,6 +57,13 @@ class TestExitCodes(Contract):
             self.assertEqual(out, "", a)
             self.assertIn("usage:", err)
 
+    def test_help_documents_every_exit_code(self):
+        rc, out, err = self.cli("--help")
+        self.assertEqual(rc, 0)
+        exit_line = " ".join(out.split())
+        self.assertIn("Exit codes: 0 nothing found, 1 waste found, 2 usage or configuration error", exit_line)
+        self.assertIn("3 unexpected error", exit_line)
+
     def test_missing_prices_file_is_2(self):
         rc, out, err = self.cli("--prices", os.path.join(tempfile.gettempdir(), "no-such-prices.json"))
         self.assertEqual((rc, out), (2, ""))
