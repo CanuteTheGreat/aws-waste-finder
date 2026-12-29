@@ -55,30 +55,33 @@ class TestExitCodes(Contract):
             rc, out, err = self.cli(*a)
             self.assertEqual(rc, 2, a)
             self.assertEqual(out, "", a)
-            self.assertIn("usage:", err)
+            self.assertIn("aws-waste-finder: error: ", err)
 
     def test_help_documents_every_exit_code(self):
         rc, out, err = self.cli("--help")
         self.assertEqual(rc, 0)
-        exit_line = " ".join(out.split())
-        self.assertIn("Exit codes: 0 nothing found, 1 waste found, 2 usage or configuration error", exit_line)
-        self.assertIn("3 unexpected error", exit_line)
+        block = out.split("Exit codes:\n", 1)[1]
+        for line in ("  0  nothing at or above the failing level", "  1  waste found", "  2  usage or input error",
+                     "  3  unexpected error"):
+            self.assertIn(line, block)
+        self.assertIn("legacy, removed in the next major version", block)
 
     def test_missing_prices_file_is_2(self):
         rc, out, err = self.cli("--prices", os.path.join(tempfile.gettempdir(), "no-such-prices.json"))
         self.assertEqual((rc, out), (2, ""))
-        self.assertIn("--prices", err)
+        self.assertIn("aws-waste-finder: error: cannot use --prices", err)
 
     def test_aws_not_configured_keeps_documented_legacy_code_2(self):
         rc, out, err = self.cli(env=T.base_env(AWS_DEFAULT_REGION=None))
         self.assertEqual((rc, out), (2, ""))
-        self.assertIn("no AWS region configured", err)
+        self.assertIn("aws-waste-finder: error: no AWS region configured (", err)
+        self.assertIn("exit 2 (legacy: unreachable target)", err)
 
     def test_unexpected_error_is_3_on_stderr_not_a_traceback_exit_1(self):
         buf = io.StringIO()
         with mock.patch.object(tool, "_main", side_effect=RuntimeError("boom")), redirect_stderr(buf):
             self.assertEqual(tool.main([]), 3)
-        self.assertIn("RuntimeError: boom", buf.getvalue())
+        self.assertIn("aws-waste-finder: error: unexpected RuntimeError: boom (", buf.getvalue())
 
 
 class TestJson(Contract):
@@ -103,7 +106,7 @@ class TestJson(Contract):
     def test_usage_error_leaves_stdout_empty(self):
         rc, out, err = self.cli("--json", "--no-such-flag")
         self.assertEqual((rc, out), (2, ""))
-        self.assertIn("usage:", err)
+        self.assertIn("aws-waste-finder: error: unknown option --no-such-flag", err)
 
     def test_schema_rejects_a_document_without_the_contract_keys(self):
         self.assertNotEqual(cs.validate({"regions": {}}, SCHEMA), [])

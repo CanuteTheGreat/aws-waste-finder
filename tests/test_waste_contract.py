@@ -78,9 +78,11 @@ class Session:
     def __init__(self, **clients):
         self.clients = clients
         self.made = []
+        self.configs = []
 
-    def client(self, service, region_name=None):
+    def client(self, service, region_name=None, config=None):
         self.made.append((service, region_name))
+        self.configs.append(config)
         return self.clients[service]
 
 
@@ -490,6 +492,9 @@ class TestEnabledRegions(unittest.TestCase):
         self.assertEqual(s.made, [("ec2", "us-east-1")])
 
 
+LEGACY = "exit 2 (legacy: unreachable target)\n"
+
+
 def run_main(m, argv, session=None, find=None, regions=None):
     out, err = io.StringIO(), io.StringIO()
     session = session or Session()
@@ -538,7 +543,8 @@ class TestMainRegionsAndErrors(unittest.TestCase):
             raise client_error("Code-" + region, "Msg " + region, "DescribeVolumes")
         code, out, err = run_main(self.m, ["--region", "r2", "--region", "r1"], find=find)
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "ERROR: every region failed: r1 (Code-r1: Msg r1); r2 (Code-r2: Msg r2)\n")
+        self.assertEqual(err, "aws-waste-finder: error: every region failed: r1 (Code-r1: Msg r1); r2 (Code-r2: Msg r2) "
+                              "(check the credentials, the IAM permissions and --timeout)\n" + LEGACY)
 
     def test_a_region_error_without_code_or_message_is_unknown_with_the_exception_text(self):
         bad = client_error(None, None, "DescribeVolumes")
@@ -572,7 +578,8 @@ class TestMainRegionsAndErrors(unittest.TestCase):
         def find(*a):
             raise client_error("AccessDenied", "not allowed", "DescribeVolumes")
         code, out, err = run_main(self.m, ["--region", "r"], find=find)
-        self.assertEqual((code, out, err), (2, "", "ERROR: AWS API call failed (AccessDenied): not allowed\n"))
+        self.assertEqual((code, out, err), (2, "", "aws-waste-finder: error: AWS API call failed (AccessDenied): not allowed "
+                                                   "(check the credentials and the IAM permissions listed in the README)\n" + LEGACY))
 
     def test_single_region_client_error_without_code_or_message(self):
         bad = client_error(None, None, "DescribeVolumes")
@@ -580,7 +587,8 @@ class TestMainRegionsAndErrors(unittest.TestCase):
         def find(*a):
             raise bad
         code, out, err = run_main(self.m, ["--region", "r"], find=find)
-        self.assertEqual((code, out, err), (2, "", "ERROR: AWS API call failed (Unknown): %s\n" % bad))
+        self.assertEqual((code, out, err), (2, "", "aws-waste-finder: error: AWS API call failed (Unknown): %s "
+                                                   "(check the credentials and the IAM permissions listed in the README)\n" % bad + LEGACY))
 
     def test_single_region_client_error_with_no_error_dict_at_all(self):
         # a ClientError whose response has no "Error" key (x__main__mutmut_302 made .get("Error", None) crash
@@ -590,21 +598,23 @@ class TestMainRegionsAndErrors(unittest.TestCase):
         def find(*a):
             raise bad
         code, out, err = run_main(self.m, ["--region", "r"], find=find)
-        self.assertEqual((code, out, err), (2, "", "ERROR: AWS API call failed (Unknown): %s\n" % bad))
+        self.assertEqual((code, out, err), (2, "", "aws-waste-finder: error: AWS API call failed (Unknown): %s "
+                                                   "(check the credentials and the IAM permissions listed in the README)\n" % bad + LEGACY))
 
     def test_no_credentials_and_no_region_messages(self):
         def find(*a):
             raise botocore.exceptions.NoCredentialsError()
         code, out, err = run_main(self.m, ["--region", "r"], find=find)
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "ERROR: no AWS credentials found. Configure them first, e.g. "
-                              "`aws configure` (or --profile NAME / env vars / an instance role).\n")
+        self.assertEqual(err, "aws-waste-finder: error: no AWS credentials found (configure them with `aws configure`, "
+                              "or use --profile NAME, env vars or an instance role)\n" + LEGACY)
         s = Session()
         s.region_name = None
-        code, out, err = run_main(self.m, [], session=s, find=lambda *a: findings_for(self.m))
+        code, out, err = run_main(self.m, ["--days", "90"], session=s, find=lambda *a: findings_for(self.m))
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "ERROR: no AWS region configured. Pass --region us-east-1 (or whichever region you use), "
-                              "--all-regions, or set one in your AWS profile/config/env (AWS_DEFAULT_REGION).\n")
+        self.assertEqual(err, "aws-waste-finder: error: no AWS region configured (pass --region us-east-1 (or whichever "
+                              "region you use) or --all-regions, or set one in your AWS profile/config or "
+                              "AWS_DEFAULT_REGION)\n" + LEGACY)
 
 
 class TestMainOutput(unittest.TestCase):
@@ -623,27 +633,35 @@ class TestMainOutput(unittest.TestCase):
         self.assertEqual(run_main(self.m, ["--region", "r", "--min-savings", "10.01"], find=find)[0], 0)
 
     def test_help_body(self):
-        env = dict(os.environ, COLUMNS="80")
-        with mock.patch.dict(os.environ, env):
+        text = self.help_text("80")
+        self.assertEqual(text, self.help_text("200"))  # at most 80 columns wide, whatever the terminal says
+        self.assertLessEqual(max(len(ln) for ln in text.splitlines()), 80)
+        flat = " ".join(text.split())
+        for frag in (
+            "Find common silent AWS cost drains (read-only, report only).",
+            "--profile NAME AWS named profile (default: default credentials chain)",
+            "--region REGION AWS region to scan (repeatable; default: from profile/env)",
+            "--all-regions scan every region enabled for the account",
+            "--days N flag snapshots older than N days (default: 90)",
+            "--idle-days N RDS with no connections for N days counts as idle (default: 7)",
+            "--prices FILE JSON file overriding the bundled us-east-1 prices",
+            "--json print one JSON document instead of a human report",
+            "-q, --quiet print nothing on stdout; the exit code (and errors on stderr) are the result",
+            "--fail-on {high,medium,low,never} exit 1 when a finding is at or above this severity; never = always exit 0 "
+            "for findings (default low). Severity by estimated monthly cost: high $50+, medium $10+, low the rest.",
+            "--min-savings USD exit 1 only when the estimated monthly waste is at least USD (default: any finding)",
+            "--timeout SECONDS give up on each AWS request after SECONDS (default 60)",
+            "$ aws-waste-finder --region eu-west-1 --fail-on high --timeout 20",
+            "high = $50 or more, medium = $10 or more (an idle RDS instance is at least medium), low = anything else.",
+        ):
+            self.assertIn(frag, flat)
+        for block in ("Target:", "Checks:", "Output:", "Failing:", "Network:", "Examples:", "Exit codes:"):
+            self.assertIn("\n" + block + "\n", text)
+
+    def help_text(self, columns):
+        with mock.patch.dict(os.environ, {"COLUMNS": columns, "NO_COLOR": "1"}):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
                 self.m._main(["--help"])
         self.assertEqual(cm.exception.code, 0)
-        text = re.sub(r"^(options|optional arguments):", "options:", out.getvalue(), flags=re.M)
-        self.assertEqual(" ".join(text.split()), HELP)
-
-
-HELP = (
-    'usage: aws-waste-finder [-h] [--version] [--profile PROFILE] [--region REGION] [--all-regions] '
-    '[--days DAYS] [--idle-days IDLE_DAYS] [--min-savings USD] [--prices FILE] [--json] [-q] Find common '
-    'silent AWS cost drains (read-only, report only). options: -h, --help show this help message and exit '
-    "--version show program's version number and exit --profile PROFILE AWS named profile (default: "
-    'default credentials chain) --region REGION AWS region to scan (repeatable; default: from '
-    'profile/env) --all-regions scan every region enabled for the account --days DAYS Flag snapshots '
-    'older than N days (default: 90) --idle-days IDLE_DAYS RDS with no connections for N days counts as '
-    'idle (default: 7) --min-savings USD exit 1 only when the estimated monthly waste is at least USD '
-    '(default: any finding) --prices FILE JSON file overriding the bundled us-east-1 prices --json Output '
-    'JSON instead of a human report -q, --quiet print nothing on stdout; the exit code (and errors on '
-    'stderr) are the result Exit codes: 0 nothing found, 1 waste found, 2 usage or configuration error or '
-    'every region failed, 3 unexpected error.'
-)
+        return re.sub(r"^(options|optional arguments):", "options:", out.getvalue(), flags=re.M)

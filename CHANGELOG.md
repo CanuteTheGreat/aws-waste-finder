@@ -2,6 +2,19 @@
 
 All notable changes. Versions are git tags; each tag has a Forgejo release with checksums.
 
+## 1.4.0 - 2026-12-29
+
+- Command-line standard of the Errant Solutions tools (docs/CLI-CONTRACT.md): `--help` is at most 80 columns wide, with `Target`, `Checks`, `Output`, `Failing` and `Network` blocks, 4 examples and one exit-code table.
+- New `--fail-on {high,medium,low,never}`. A finding that counts toward the exit code has a severity from its estimated monthly cost: high $50 or more, medium $10 or more (an idle RDS instance is at least medium), low anything else. The default `low` exits 1 for any such finding, exactly as before; `never` always exits 0 for findings. There are no old `--fail-on` values, so there are no aliases.
+- `--min-savings USD` is unchanged and combines with `--fail-on`: exit 1 needs both.
+- New `--timeout SECONDS` (default 60, botocore's own default): the connect and read timeout of every AWS request.
+- Every error is one line, `aws-waste-finder: error: <what> (<what to do>)`; a typo in an option or a value says `did you mean ...?`; options are no longer abbreviated (`--min-sav` is an error). An unexpected error is one such line with exit 3.
+- AWS not reachable or configured (no region, no credentials, unknown profile, API error, timeout, every region failed) still exits 2 and now also prints `exit 2 (legacy: unreachable target)`. Legacy codes are removed in the next major version, not before 2027-07-01.
+- Running with no arguments prints the help on stderr and exits 2 (it used to scan with the default credentials and region). Any non-empty argument list works as before.
+- A missing boto3 no longer stops `--help`; the error is one line (`boto3 is not installed`), exit 2.
+- The download file name is `aws-waste-finder.py` (the old `aws_waste_finder.py` name redirects).
+- `--json` is unchanged (`version` is 1.4.0).
+
 ## 1.3.1 - 2026-12-01
 
 - Internal: the log-group size lookup no longer passes a redundant default (`g.get("storedBytes") or 0`); behaviour is unchanged. It removes the one equivalent mutant the nightly mutation gate kept counting as new.

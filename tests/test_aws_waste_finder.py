@@ -85,6 +85,9 @@ def base_env(**extra):
 
 
 def run(*args, env=None, python_args=()):
+    # no arguments at all prints the help and exits 2 (docs/CLI-STANDARD.md E7): "scan with the defaults" is
+    # spelled with the default value of an option
+    args = args or ("--days", "90")
     return subprocess.run([sys.executable] + list(python_args) + [TOOL] + list(args), capture_output=True,
                           text=True, env=env or base_env(), timeout=180)
 
@@ -303,32 +306,36 @@ class TestOptionsAndErrors(Base):
         self.assertEqual(len(json.loads(p.stdout)["regions"][REGION]["unassociated_eips"]), 1)
         p = run("--profile", "nope", env=env)
         self.assertEqual(p.returncode, 2)
-        self.assertIn("ERROR", p.stderr)
+        self.assertIn("aws-waste-finder: error: The config profile (nope) could not be found (", p.stderr)
         self.assertNotIn("Traceback", p.stderr)
 
     def test_no_region_is_friendly_error(self):
         p = run(env=base_env(AWS_DEFAULT_REGION=None))
         self.assertEqual(p.returncode, 2)
-        self.assertIn("no AWS region configured", p.stderr)
+        self.assertIn("aws-waste-finder: error: no AWS region configured (pass --region", p.stderr)
+        self.assertIn("exit 2 (legacy: unreachable target)", p.stderr)
 
     def test_no_credentials_is_friendly_error(self):
         p = run(env=base_env(AWS_ACCESS_KEY_ID=None, AWS_SECRET_ACCESS_KEY=None))
         self.assertEqual(p.returncode, 2)
-        self.assertIn("no AWS credentials found", p.stderr)
+        self.assertIn("aws-waste-finder: error: no AWS credentials found (configure them with `aws configure`", p.stderr)
+        self.assertIn("exit 2 (legacy: unreachable target)", p.stderr)
 
     def test_api_error_is_friendly_error(self):
         # Nothing listens on this endpoint: a connection failure, not a traceback.
         p = run(env=base_env(AWS_ENDPOINT_URL=f"http://127.0.0.1:{_free_port()}",
                              AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard"))
         self.assertEqual(p.returncode, 2)
-        self.assertIn("ERROR", p.stderr)
+        self.assertIn("aws-waste-finder: error: AWS SDK error: ", p.stderr)
+        self.assertIn("exit 2 (legacy: unreachable target)", p.stderr)
         self.assertNotIn("Traceback", p.stderr)
 
     def test_missing_boto3_message(self):
-        # -S: no site-packages, so boto3 is genuinely not importable.
+        # -S: no site-packages, so boto3 is genuinely not importable (--help still works without it).
         p = run(python_args=("-S",))
         self.assertEqual(p.returncode, 2)
-        self.assertIn("pip install boto3", p.stderr)
+        self.assertIn("aws-waste-finder: error: boto3 is not installed (install it with: pip install boto3)", p.stderr)
+        self.assertEqual(run("--help", python_args=("-S",)).returncode, 0)
 
     def test_version(self):
         self.assertRegex(run("--version").stdout, r"^aws-waste-finder \d+\.\d+\.\d+$")

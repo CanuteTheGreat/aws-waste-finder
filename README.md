@@ -45,7 +45,7 @@ scoop install errant-tools/aws-waste-finder                 # after: scoop bucke
 ```
 
 Or download the single file (stdlib-only Python 3.8+; needs `boto3`) and run it directly:
-`curl -fsSLO https://errant.solutions/downloads/aws_waste_finder.py && python3 aws_waste_finder.py --help`.
+`curl -fsSLO https://errant.solutions/downloads/aws-waste-finder.py && python3 aws-waste-finder.py --help`.
 Every [release](https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder/releases) has a changelog, the wheel, the sdist and a `SHA256SUMS` file.
 The checksums are signed (`SHA256SUMS.asc`). Verify: `gpg --verify SHA256SUMS.asc SHA256SUMS` (key: https://errant.solutions/signing-key.asc, fingerprint `5439 3549 39B9 C055 2A68  E9BB E323 A6A3 AC0A 6506`, also in `keys/release-signing.asc`).
 Not on PyPI yet, so plain `pipx install aws-waste-finder` doesn't work until it's published there.
@@ -58,6 +58,7 @@ aws-waste-finder --profile myprofile --region us-west-2
 aws-waste-finder --region us-east-1 --region eu-west-1
 aws-waste-finder --all-regions --json
 aws-waste-finder --all-regions --min-savings 50     # CI/cron: exit 1 only for >= $50/month of waste
+aws-waste-finder --region eu-west-1 --fail-on high --timeout 20   # exit 1 only for a finding of $50+/month
 ```
 
 Options:
@@ -66,17 +67,24 @@ Options:
 - `--all-regions` — every region enabled for the account (scanned in parallel)
 - `--days N` — flag snapshots older than N days (default: 90)
 - `--idle-days N` — RDS with no connections for N days is idle (default: 7)
+- `--fail-on LEVEL` — exit 1 when a finding that counts toward the exit code is at this severity or worse: `high`, `medium`, `low` (the default) or `never` (always exit 0 for findings). Severity comes from the finding's estimated monthly cost: `high` is $50 or more, `medium` is $10 or more (an idle RDS instance is at least `medium`, because its instance hours are not in the estimate), `low` is anything else. The default `low` is any finding, which is exactly what the tool did before `--fail-on` existed
 - `--min-savings USD` — exit 1 only when the estimated monthly total is at least USD
+- `--timeout SECONDS` — give up on each AWS request after SECONDS (default 60); sets botocore's connect and read timeout
 - `--prices FILE` — JSON overriding the bundled prices (same keys as `PRICES` in the script), e.g. your region's
 - `--json` — `{"schema_version", "tool", "version", "exit_code", "regions": {region: findings}, "region_errors", "estimated_monthly_usd", "prices"}`; `schema_version` is currently 1 and the JSON Schema is [schema/aws-waste-finder.schema.json](schema/aws-waste-finder.schema.json)
 - `--quiet` (`-q`) — print nothing on stdout, so the exit code is the whole answer; errors always go to stderr
 
 Exit codes (the shared Errant Solutions CLI contract, see [docs/CLI-CONTRACT.md](docs/CLI-CONTRACT.md)): `0` nothing flagged (informational categories and RDS review entries don't count, nor does
-waste below `--min-savings`), `1` waste found, `2` bad usage, or (legacy, kept so existing scripts keep working) AWS can't be reached or isn't configured (no region, no
-credentials, unknown profile, API error, or every requested region failed) -- with a one-line explanation,
-not a traceback, `3` unexpected runtime error. A region that fails during `--all-regions` is listed in `region_errors` and the others are
+waste below the `--fail-on` level or below `--min-savings`), `1` waste found, `2` bad usage (including no arguments at all: the help is printed on stderr), or (legacy, kept so existing scripts keep working) AWS can't be reached or isn't configured (no region, no
+credentials, unknown profile, API error, timeout, or every requested region failed) -- with one `aws-waste-finder: error: <what> (<what to do>)` line
+and one `exit 2 (legacy: unreachable target)` line, not a traceback, `3` unexpected runtime error. The legacy codes are removed in the next major version, not before 2027-07-01 (the standard code for an unreachable target is then `3`).
+`--fail-on` and `--min-savings` combine: exit 1 needs a finding at or above the `--fail-on` level and a total of at least `--min-savings`.
+A region that fails during `--all-regions` is listed in `region_errors` and the others are
 still reported; a single check that fails (e.g. a missing IAM permission) is shown as "check FAILED" in its
 section instead of "(none found)". Every listing is fully paginated.
+
+Running the tool with no arguments used to scan with the default credentials and region; it now prints the help and
+exits 2. Any argument works as before (for example `--region us-east-1`, or `--days 90` for the defaults otherwise).
 
 ## Requires
 

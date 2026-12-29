@@ -27,23 +27,20 @@ snapshots are incremental). Override them with --prices FILE (JSON, same keys).
 
 By Errant Solutions (errant.solutions).
 
-Usage:
-    aws-waste-finder [--profile NAME] [--region REGION ...|--all-regions] [--days N] [--json]
-
 Requires: boto3, AWS credentials configured normally (profile, env vars, or
 instance role). Needs read-only IAM permissions: ec2:Describe*,
 elasticloadbalancing:Describe*, rds:Describe*, cloudwatch:GetMetricStatistics,
 logs:DescribeLogGroups.
 
-Exit codes (shared CLI contract, docs/CLI-CONTRACT.md): 0 = nothing found (or total estimated
-savings below --min-savings), 1 = waste found, 2 = usage error, or (legacy, kept) no
-region/credentials/AWS unreachable or every requested region failed, 3 = unexpected runtime
-error. --json prints one object with schema_version, tool, version and exit_code; --quiet
-prints nothing on stdout.
+Exit codes (shared CLI contract, docs/CLI-CONTRACT.md): 0 = nothing at or above the --fail-on
+level (or total estimated savings below --min-savings), 1 = waste found, 2 = usage error, or
+(legacy, kept) no region/credentials/AWS unreachable or every requested region failed, 3 =
+unexpected runtime error. --json prints one object with schema_version, tool, version and
+exit_code; --quiet prints nothing on stdout.
 
 License: MIT (see LICENSE)
 """
-__version__ = "1.3.1"
+__version__ = "1.4.0"
 
 import argparse
 import concurrent.futures
@@ -53,10 +50,12 @@ import sys
 
 try:
     import boto3
-except ImportError:
-    print("This tool requires boto3. Install with: pip install boto3", file=sys.stderr)
-    sys.exit(2)
+    import botocore.config
+except ImportError:  # --help and build_parser() still work; main() says what to install
+    boto3 = None
 
+PROG = "aws-waste-finder"
+DEFAULT_TIMEOUT = 60.0  # botocore's own default connect/read timeout, now settable with --timeout
 HOURS = 730  # AWS bills a month as 730 hours
 # us-east-1 on-demand list prices, USD (checked against aws.amazon.com/ebs|vpc|elasticloadbalancing/pricing)
 PRICES = {
@@ -335,34 +334,334 @@ def print_report(findings, region=None):
         section(title, findings[key], fmts[key], key=errkey.get(key, key))
 
 
+HIGH_USD = 50   # --fail-on severity: a finding costing at least this much per month is high ...
+MEDIUM_USD = 10  # ... at least this much (or an idle RDS instance, whose instance hours are not in the estimate) medium
+
+ERRANT_CLI_INFO = {  # read by ci/gen_tools_table.py and ci/conformance.py (docs/CLI-STANDARD.md)
+    "network": True,
+    "unreachable_exit": 2,
+    "fail_on_aliases": {},
+    "legacy_flags": [],
+    "no_fail_on": None,
+}
+
+EXAMPLES = """\
+Examples:
+  $ aws-waste-finder --region us-east-1
+  $ aws-waste-finder --all-regions --json
+  $ aws-waste-finder --all-regions --min-savings 50
+  $ aws-waste-finder --region eu-west-1 --fail-on high --timeout 20
+
+Failing:
+  Each finding that counts toward the exit code has a severity from its
+  estimated monthly cost: high = $50 or more, medium = $10 or more (an idle RDS
+  instance is at least medium), low = anything else. --fail-on low (the
+  default) exits 1 for any such finding, as before there was a --fail-on.
+  --min-savings USD stays: exit 1 needs both the --fail-on level and a monthly
+  total of at least USD. Informational lists never count.
+
+Exit codes:
+  0  nothing at or above the failing level (or total below --min-savings)
+  1  waste found
+  2  usage or input error; also (legacy, removed in the next major version)
+     no region or credentials, AWS cannot be reached, every region failed
+  3  unexpected error
+"""
+
+
+def build_parser():
+    p = ErrantParser(
+        prog=PROG,
+        description="Find common silent AWS cost drains (read-only, report only).",
+        epilog=EXAMPLES)
+    p.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    tgt = p.add_argument_group("Target")
+    tgt.add_argument("--profile", default=None, metavar="NAME",
+                     help="AWS named profile (default: default credentials chain)")
+    tgt.add_argument("--region", action="append", default=None, metavar="REGION",
+                     help="AWS region to scan (repeatable; default: from profile/env)")
+    tgt.add_argument("--all-regions", action="store_true", help="scan every region enabled for the account")
+    chk = p.add_argument_group("Checks")
+    chk.add_argument("--days", type=int, default=90, metavar="N", help="flag snapshots older than N days (default: 90)")
+    chk.add_argument("--idle-days", type=int, default=7, metavar="N",
+                     help="RDS with no connections for N days counts as idle (default: 7)")
+    chk.add_argument("--prices", metavar="FILE", help="JSON file overriding the bundled us-east-1 prices")
+    out = p.add_argument_group("Output")
+    out.add_argument("--json", action="store_true", help="print one JSON document instead of a human report")
+    out.add_argument("-q", "--quiet", action="store_true",
+                     help="print nothing on stdout; the exit code (and errors on stderr) are the result")
+    fail = p.add_argument_group("Failing")
+    errant_add_fail_on(fail, "low", {}, what="a finding",
+                       extra="Severity by estimated monthly cost: high $50+, medium $10+, low the rest.")
+    fail.add_argument("--min-savings", type=float, default=0, metavar="USD",
+                      help="exit 1 only when the estimated monthly waste is at least USD (default: any finding)")
+    net = p.add_argument_group("Network")
+    errant_add_timeout(net, DEFAULT_TIMEOUT, "each AWS request")
+    return p
+
+
+def finding_severity(key, item):
+    """high | medium | low for one finding that counts toward the exit code (docs: README, --help)."""
+    cost = item.get("estimated_monthly_usd") or 0
+    if cost >= HIGH_USD:
+        return "high"
+    if cost >= MEDIUM_USD or key == "idle_rds_instances":
+        return "medium"
+    return "low"
+
+
+def exit_code_for(results, total, fail_on, min_savings):
+    """1 when a finding that counts toward the exit code is at or above `fail_on` and the total reaches
+    --min-savings, else 0. fail_on 'low' (the default) is any finding: the behaviour before --fail-on."""
+    if total < min_savings:
+        return 0
+    return 1 if any(errant_severity_reaches(finding_severity(k, i), fail_on)
+                    for r in results.values() for k, _, gate in CATEGORIES if gate for i in r[k]) else 0
+
+
+class TimedSession(object):
+    """The boto3 session, with --timeout applied as connect and read timeout of every client."""
+
+    def __init__(self, session, timeout):
+        self._session = session
+        self._config = botocore.config.Config(connect_timeout=timeout, read_timeout=timeout)
+        self.region_name = session.region_name
+
+    def client(self, service, region_name=None):
+        return self._session.client(service, region_name=region_name, config=self._config)
+
+
+# BEGIN errant_cli
+# Shared command-line block of the Errant Solutions free tools (stdlib only, Python 3.8+).
+# Source of truth: errant-solutions-web/ci/errant_cli.py. It is vendored between the BEGIN/END markers
+# into every single-file tool by ci/sync-errant-cli.py: do not edit the copy in a tool, edit the source
+# and run the sync. Standard: errant-solutions-web/docs/CLI-STANDARD.md.
+import argparse as _ec_argparse
+import difflib as _ec_difflib
+import os as _ec_os
+import re as _ec_re
+import shutil as _ec_shutil
+import sys as _ec_sys
+import textwrap as _ec_textwrap
+
+ERRANT_CLI_VERSION = 1
+ERRANT_HELP_COLUMNS = 80
+ERRANT_FAIL_ON = ("high", "medium", "low", "never")
+
+
+def errant_error(prog, what, todo):
+    """The one error style: `<command>: error: <what> (<what to do>)` on stderr. Returns the line."""
+    line = "%s: error: %s (%s)" % (prog, what, todo)
+    print(line, file=_ec_sys.stderr)
+    return line
+
+
+def errant_selftest():
+    """Call first thing in main(): ERRANT_SELFTEST_CRASH=1 forces an unexpected error, so exit code 3 is testable."""
+    if _ec_os.environ.get("ERRANT_SELFTEST_CRASH"):
+        raise RuntimeError("forced by ERRANT_SELFTEST_CRASH")
+
+
+def errant_unexpected(prog, exc):
+    """The one line for an unexpected error (no traceback); returns the exit code 3."""
+    errant_error(prog, "unexpected %s: %s" % (type(exc).__name__, exc),
+                 "this is a bug in %s, please report it at https://errant.solutions/contact.html" % prog)
+    return 3
+
+
+def errant_legacy_exit(code, reason):
+    """One stderr line for an exit code kept for existing scripts, e.g. `exit 2 (legacy: unreachable target)`."""
+    print("exit %d (legacy: %s)" % (code, reason), file=_ec_sys.stderr)
+
+
+def errant_positive_seconds(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0.0
+    if not value > 0 or value != value or value == float("inf"):
+        raise _ec_argparse.ArgumentTypeError("must be a number of seconds above 0, e.g. 10")
+    return value
+
+
+def errant_add_timeout(parser, default=10.0, what="each network request"):
+    """`--timeout SECONDS` for every tool that talks to the network."""
+    return parser.add_argument("--timeout", type=errant_positive_seconds, default=default, metavar="SECONDS",
+                               help="give up on %s after SECONDS (default %g)" % (what, default))
+
+
+def errant_add_fail_on(parser, default, aliases=None, what="a finding", extra=""):
+    """The one `--fail-on` flag: high|medium|low|never. `aliases` maps a legacy value onto one of them
+    (accepted, documented in --help, same exit code as before). Read it with errant_fail_on(args.fail_on, aliases)."""
+    aliases = dict(aliases or {})
+    note = ""
+    if aliases:
+        note = " Also accepted: %s." % ", ".join("%s (= %s)" % (k, v) for k, v in sorted(aliases.items()))
+    return parser.add_argument(
+        "--fail-on", choices=list(ERRANT_FAIL_ON) + sorted(aliases), default=default,
+        metavar="{%s}" % ",".join(ERRANT_FAIL_ON),
+        help="exit 1 when %s is at or above this severity; never = always exit 0 for findings "
+             "(default %s).%s%s" % (what, default, note, (" " + extra) if extra else ""))
+
+
+def errant_fail_on(value, aliases=None):
+    """Map an accepted alias onto high|medium|low|never."""
+    return (aliases or {}).get(value, value)
+
+
+def errant_severity_reaches(severity, fail_on):
+    """True when `severity` (high|medium|low, any case) is at or above the canonical `fail_on` threshold."""
+    if fail_on == "never":
+        return False
+    order = {"low": 1, "medium": 2, "high": 3}
+    return order.get(str(severity).lower(), 0) >= order[fail_on]
+
+
+class ErrantFormatter(_ec_argparse.RawDescriptionHelpFormatter):
+    """Help at most 80 columns wide, whatever the terminal says; description and epilog are wrapped per
+    paragraph (a paragraph with an indented line, such as `Examples:` or `Exit codes:` blocks, is kept as written); a long {a,b,c} choice list is
+    shown as the option's name in the usage and spelled out in its help text."""
+
+    def __init__(self, prog, indent_increment=2, max_help_position=24, width=None):
+        if width is None:
+            width = min(_ec_shutil.get_terminal_size().columns, ERRANT_HELP_COLUMNS) - 2
+        super().__init__(prog, indent_increment, max_help_position, width)
+
+    def _fill_text(self, text, width, indent):
+        out = []
+        for para in _ec_re.split(r"\n\s*\n", text.strip("\n")):
+            lines = para.split("\n")
+            if lines[0][:1] in (" ", "\t", "$") or any(ln[:1] in (" ", "\t") for ln in lines[1:]):
+                out.append("\n".join(indent + ln if ln.strip() else ln for ln in lines))
+            else:
+                out.append(_ec_textwrap.fill(" ".join(p.strip() for p in lines), max(width, 20), initial_indent=indent,
+                                             subsequent_indent=indent, break_long_words=False, break_on_hyphens=False))
+        return "\n\n".join(out)
+
+    @staticmethod
+    def _long_choices(action):
+        return (action.metavar is None and action.choices is not None
+                and len(",".join(str(c) for c in action.choices)) > 24)
+
+    def _metavar_formatter(self, action, default_metavar):
+        if self._long_choices(action):
+            name = action.dest.upper() if action.option_strings else action.dest
+            return lambda tuple_size: (name,) * tuple_size
+        return super()._metavar_formatter(action, default_metavar)
+
+    def _get_help_string(self, action):
+        text = action.help or ""
+        if self._long_choices(action):
+            text += " (one of: %s)" % ", ".join(str(c) for c in action.choices)
+        return text
+
+
+class ErrantParser(_ec_argparse.ArgumentParser):
+    """argparse with the Errant standard behaviour: no abbreviations, did-you-mean for flags and choices,
+    help on stderr and exit 2 when nothing (or a required argument) is given, errors in the one style
+    `<command>: error: <what> (<what to do>)`, exit code 2 for every usage error."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        kwargs.setdefault("formatter_class", ErrantFormatter)
+        self._ec_help_on_empty = kwargs.pop("help_on_empty", True)
+        super().__init__(*args, **kwargs)
+
+    # -- helpers -------------------------------------------------------------------------------------------
+    def _ec_flags(self):
+        return sorted(f for a in self._actions if a.help != _ec_argparse.SUPPRESS for f in a.option_strings if f.startswith("--"))
+
+    def _ec_known(self):
+        return {f for a in self._actions for f in a.option_strings}
+
+    def _ec_hint(self):
+        return "run `%s --help`" % self.prog
+
+    def fail(self, what, todo=None):
+        """Usage error from tool code: `<command>: error: <what> (<todo>)`, exit 2."""
+        errant_error(self.prog, what, todo or self._ec_hint())
+        _ec_sys.exit(2)
+
+    def _ec_check_flags(self, args):
+        """Unknown flags are reported first (before a missing required argument hides them)."""
+        known = self._ec_known()
+        for tok in args:
+            if tok == "--":
+                return
+            if not tok.startswith("-") or tok == "-" or _ec_re.match(r"^-\d", tok):
+                continue
+            name = tok.split("=", 1)[0] if tok.startswith("--") else tok[:2]
+            if name in known:
+                continue
+            near = [f for f in self._ec_flags() if name.startswith("--") and f.startswith(name)][:3]  # an abbreviation
+            near = near or _ec_difflib.get_close_matches(name, self._ec_flags(), n=2, cutoff=0.6)
+            todo = ("did you mean %s? run `%s --help` for all options" % (" or ".join(near), self.prog)
+                    if near else self._ec_hint() + " for the options")
+            self.fail("unknown option %s" % name, todo)
+
+    # -- argparse hooks ------------------------------------------------------------------------------------
+    def parse_known_args(self, args=None, namespace=None):
+        argv = list(_ec_sys.argv[1:] if args is None else args)
+        if not argv and self._ec_help_on_empty and self.prefix_chars:
+            self.print_help(_ec_sys.stderr)
+            _ec_sys.exit(2)
+        self._ec_check_flags(argv)
+        return super().parse_known_args(argv, namespace)
+
+    def error(self, message):
+        m = _ec_re.match(r"the following arguments are required: (.*)$", message)
+        if m:
+            self.print_help(_ec_sys.stderr)
+            print(file=_ec_sys.stderr)
+            self.fail("missing required argument: %s" % m.group(1), "see the usage above")
+        m = _ec_re.match(r"unrecognized arguments: (.*)$", message)
+        if m:
+            self.fail("unexpected argument %s" % m.group(1).split()[0], self._ec_hint())
+        m = _ec_re.match(r"argument (.+?): invalid choice: '?(.*?)'? \(choose from (.*)\)$", message)
+        if m:
+            names, bad, shown = m.groups()
+            choices = [c.strip().strip("'") for c in shown.split(", ")]
+            near = _ec_difflib.get_close_matches(bad, choices, n=2, cutoff=0.5)
+            near = near or [c for c in choices if c.lower() == bad.lower()]
+            lead = "did you mean %s? " % " or ".join("'%s'" % n for n in near) if near else ""
+            self.fail("invalid value '%s' for %s" % (bad, names.split("/")[0]),
+                      "%schoose from %s" % (lead, ", ".join(choices)))
+        m = _ec_re.match(r"argument (.+?): expected (one argument|at least one argument|\d+ arguments?)$", message)
+        if m:
+            self.fail("%s needs a value" % m.group(1).split("/")[0], "for example `%s %s VALUE`; %s"
+                      % (self.prog, m.group(1).split("/")[0], self._ec_hint()))
+        m = _ec_re.match(r"argument (.+?): invalid (int|float|\w+) value: '?(.*?)'?$", message)
+        if m:
+            kind = {"int": "a whole number", "float": "a number"}.get(m.group(2), "a " + m.group(2))
+            self.fail("invalid value '%s' for %s" % (m.group(3), m.group(1).split("/")[0]), "expected " + kind)
+        m = _ec_re.match(r"argument (.+?): (.*)$", message)
+        if m:
+            self.fail("%s: %s" % (m.group(1).split("/")[0], m.group(2)), self._ec_hint())
+        self.fail(message, self._ec_hint())
+# END errant_cli
+
+
 def main(argv=None):
     """Entry point. Any unexpected exception is a runtime error (exit 3), never a bare traceback exit 1."""
     try:
+        errant_selftest()
         return _main(argv)
     except Exception as exc:  # SystemExit (argparse usage errors, exit 2) is not an Exception
-        print("aws-waste-finder: error: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
-        return 3
+        return errant_unexpected(PROG, exc)
+
+
+def _aws_failed(what, todo):
+    """An AWS-side failure: one error line, and the legacy exit 2 kept for existing scripts."""
+    errant_error(PROG, what, todo)
+    errant_legacy_exit(2, "unreachable target")
+    return 2
 
 
 def _main(argv=None):
-    p = argparse.ArgumentParser(prog="aws-waste-finder",
-                                description="Find common silent AWS cost drains (read-only, report only).",
-                                epilog="Exit codes: 0 nothing found, 1 waste found, 2 usage or configuration error or every region failed, 3 unexpected error.")
-    p.add_argument("--version", action="version", version="%(prog)s " + __version__)
-    p.add_argument("--profile", default=None, help="AWS named profile (default: default credentials chain)")
-    p.add_argument("--region", action="append", default=None,
-                   help="AWS region to scan (repeatable; default: from profile/env)")
-    p.add_argument("--all-regions", action="store_true", help="scan every region enabled for the account")
-    p.add_argument("--days", type=int, default=90, help="Flag snapshots older than N days (default: 90)")
-    p.add_argument("--idle-days", type=int, default=7,
-                   help="RDS with no connections for N days counts as idle (default: 7)")
-    p.add_argument("--min-savings", type=float, default=0, metavar="USD",
-                   help="exit 1 only when the estimated monthly waste is at least USD (default: any finding)")
-    p.add_argument("--prices", metavar="FILE", help="JSON file overriding the bundled us-east-1 prices")
-    p.add_argument("--json", action="store_true", help="Output JSON instead of a human report")
-    p.add_argument("-q", "--quiet", action="store_true",
-                   help="print nothing on stdout; the exit code (and errors on stderr) are the result")
+    p = build_parser()
     args = p.parse_args(argv)
+    if boto3 is None:
+        p.fail("boto3 is not installed", "install it with: pip install boto3")
 
     prices = PRICES
     if args.prices:
@@ -370,11 +669,12 @@ def _main(argv=None):
             with open(args.prices) as fh:
                 prices = dict(PRICES, **json.load(fh))
         except (OSError, ValueError) as e:
-            p.error(f"--prices: {e}")
+            p.fail(f"cannot use --prices {args.prices}: {e}", "give a readable JSON file of prices")
 
     import botocore.exceptions
     try:
         session = boto3.Session(profile_name=args.profile) if args.profile else boto3.Session()
+        session = TimedSession(session, args.timeout)
         if args.all_regions:
             regions = enabled_regions(session, (args.region or [None])[0] or session.region_name)
         else:
@@ -401,31 +701,27 @@ def _main(argv=None):
             if not results:
                 raise RuntimeError("every region failed: " + "; ".join(f"{r} ({e})" for r, e in sorted(errors.items())))
     except botocore.exceptions.NoRegionError:
-        print("ERROR: no AWS region configured. Pass --region us-east-1 (or whichever region you use), "
-              "--all-regions, or set one in your AWS profile/config/env (AWS_DEFAULT_REGION).", file=sys.stderr)
-        return 2
+        return _aws_failed("no AWS region configured",
+                           "pass --region us-east-1 (or whichever region you use) or --all-regions, "
+                           "or set one in your AWS profile/config or AWS_DEFAULT_REGION")
     except botocore.exceptions.NoCredentialsError:
-        print("ERROR: no AWS credentials found. Configure them first, e.g. "
-              "`aws configure` (or --profile NAME / env vars / an instance role).", file=sys.stderr)
-        return 2
+        return _aws_failed("no AWS credentials found",
+                           "configure them with `aws configure`, or use --profile NAME, env vars or an instance role")
     except botocore.exceptions.ProfileNotFound as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 2
+        return _aws_failed(str(e).rstrip("."), "check the name with `aws configure list-profiles`")
     except botocore.exceptions.ClientError as e:
         code = e.response.get("Error", {}).get("Code", "Unknown")
         msg = e.response.get("Error", {}).get("Message", str(e))
-        print(f"ERROR: AWS API call failed ({code}): {msg}", file=sys.stderr)
-        return 2
+        return _aws_failed(f"AWS API call failed ({code}): {msg}",
+                           "check the credentials and the IAM permissions listed in the README")
     except botocore.exceptions.BotoCoreError as e:
-        print(f"ERROR: AWS SDK error: {e}", file=sys.stderr)
-        return 2
+        return _aws_failed(f"AWS SDK error: {e}", "check the network, the endpoint and --timeout")
     except RuntimeError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 2
+        return _aws_failed(str(e), "check the credentials, the IAM permissions and --timeout")
 
     total = money(sum(r["estimated_monthly_usd"] or 0 for r in results.values()))
     flagged = sum(len(r[k]) for r in results.values() for k, _, gate in CATEGORIES if gate)
-    code = 1 if flagged and total >= args.min_savings else 0
+    code = exit_code_for(results, total, errant_fail_on(args.fail_on), args.min_savings)
     out = {"schema_version": 1, "tool": "aws-waste-finder", "version": __version__, "exit_code": code,
            "regions": {k: results[k] for k in sorted(results)},
            "region_errors": errors, "estimated_monthly_usd": total,
