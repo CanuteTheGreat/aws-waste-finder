@@ -27,6 +27,7 @@ import traceback
 import urllib.request
 
 _REAL_RUN = subprocess.run
+_MISSING = object()
 _REAL_SLEEP = time.sleep
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -41,6 +42,11 @@ def _tool_module(path):
 def _inprocess_run(args, *pargs, **kw):
     if pargs or not isinstance(args, (list, tuple)) or len(args) < 2 or args[0] != sys.executable:
         return _REAL_RUN(args, *pargs, **kw)
+    # `python -c "<... sys.modules['boto3'] = None ...>" TOOL args` (the tests' "boto3 not importable" run):
+    # the same in-process run, with boto3 blocked while the tool is imported (the tool module is reloaded per call)
+    no_boto3 = len(args) >= 4 and args[1] == "-c" and "sys.modules['boto3'] = None" in str(args[2])
+    if no_boto3:
+        args = [args[0]] + list(args[3:])
     name = _tool_module(args[1])
     if name is None:
         return _REAL_RUN(args, *pargs, **kw)
@@ -79,7 +85,17 @@ def _inprocess_run(args, *pargs, **kw):
         sys.argv = [args[1]] + [str(a) for a in args[2:]]
         sys.stdin, sys.stdout, sys.stderr = stdin, stdout, stderr
         mod = sys.modules.get(name)
-        mod = importlib.reload(mod) if mod is not None else importlib.import_module(name)
+        if no_boto3:
+            had_boto3 = sys.modules.get("boto3", _MISSING)
+            sys.modules["boto3"] = None
+        try:
+            mod = importlib.reload(mod) if mod is not None else importlib.import_module(name)
+        finally:
+            if no_boto3:
+                if had_boto3 is _MISSING:
+                    sys.modules.pop("boto3", None)
+                else:
+                    sys.modules["boto3"] = had_boto3
         try:
             code = mod.main()
             raise SystemExit(code)
