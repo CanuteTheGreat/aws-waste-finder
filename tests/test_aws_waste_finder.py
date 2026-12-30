@@ -84,11 +84,18 @@ def base_env(**extra):
     return {k: v for k, v in env.items() if v is not None}
 
 
-def run(*args, env=None, python_args=()):
+# boto3 genuinely not importable (its sys.modules entry is None: `import boto3` raises ImportError), the tool run as a script.
+# Not `python -S`: the nightly mutation run (mutmut) mutates the tool into a file that imports mutmut, which -S hides.
+NO_BOTO3 = ("import runpy, sys; sys.modules['boto3'] = None; sys.argv = sys.argv[1:]; "
+            "runpy.run_path(sys.argv[0], run_name='__main__')")
+
+
+def run(*args, env=None, no_boto3=False):
     # no arguments at all prints the help and exits 2 (docs/CLI-STANDARD.md E7): "scan with the defaults" is
     # spelled with the default value of an option
     args = args or ("--days", "90")
-    return subprocess.run([sys.executable] + list(python_args) + [TOOL] + list(args), capture_output=True,
+    python = [sys.executable, "-c", NO_BOTO3] if no_boto3 else [sys.executable]
+    return subprocess.run(python + [TOOL] + list(args), capture_output=True,
                           text=True, env=env or base_env(), timeout=180)
 
 
@@ -331,11 +338,11 @@ class TestOptionsAndErrors(Base):
         self.assertNotIn("Traceback", p.stderr)
 
     def test_missing_boto3_message(self):
-        # -S: no site-packages, so boto3 is genuinely not importable (--help still works without it).
-        p = run(python_args=("-S",))
+        # boto3 is genuinely not importable (--help still works without it).
+        p = run(no_boto3=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn("aws-waste-finder: error: boto3 is not installed (install it with: pip install boto3)", p.stderr)
-        self.assertEqual(run("--help", python_args=("-S",)).returncode, 0)
+        self.assertEqual(run("--help", no_boto3=True).returncode, 0)
 
     def test_version(self):
         self.assertRegex(run("--version").stdout, r"^aws-waste-finder \d+\.\d+\.\d+$")
