@@ -61,11 +61,16 @@ for a in json.load(sys.stdin)[\"assets\"]: print(a[\"name\"], a[\"browser_downlo
   cmp "dl-$FILE" "repo-$FILE" || { echo "CHANNEL FAILED: errant.solutions/downloads/$FILE differs from $MAIN"; exit 1; }
   DLPY=python
   if [ -n "$DEPS" ]; then
-    # without them the tool must name what is missing (not a traceback), then work once installed
-    if python -I "dl-$FILE" --help > dl-nodeps.txt 2>&1; then echo "CHANNEL FAILED: --help ran without $DEPS"; exit 1; fi
-    if ! grep -q "$(echo "$DEPS" | head -1 | cut -d" " -f1)" dl-nodeps.txt || grep -q Traceback dl-nodeps.txt; then
-      echo "CHANNEL FAILED: no friendly message without $DEPS"; cat dl-nodeps.txt; exit 1; fi
-    echo "direct download without $(echo $DEPS): $(head -1 dl-nodeps.txt)"
+    # without them the tool must not crash with a traceback: --help may work (CLI standard: help never needs the deps);
+    # when it fails it must name what is missing
+    if python -I "dl-$FILE" --help > dl-nodeps.txt 2>&1; then
+      if grep -q Traceback dl-nodeps.txt; then echo "CHANNEL FAILED: traceback without $DEPS"; cat dl-nodeps.txt; exit 1; fi
+      echo "direct download without $(echo $DEPS): --help works"
+    else
+      if ! grep -q "$(echo "$DEPS" | head -1 | cut -d" " -f1)" dl-nodeps.txt || grep -q Traceback dl-nodeps.txt; then
+        echo "CHANNEL FAILED: no friendly message without $DEPS"; cat dl-nodeps.txt; exit 1; fi
+      echo "direct download without $(echo $DEPS): $(head -1 dl-nodeps.txt)"
+    fi
     python -m venv /tmp/dl && /tmp/dl/bin/pip install -q --disable-pip-version-check $DEPS && DLPY=/tmp/dl/bin/python
   fi
   OUT=$($DLPY -I "dl-$FILE" --version); echo "direct download: $OUT"
