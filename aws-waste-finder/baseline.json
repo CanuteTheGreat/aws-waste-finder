@@ -1,6 +1,20 @@
 {
  "id": "aws-waste-finder",
  "last_full": null,
- "sha": "19faf8ec55e77f4ddb15bfdbbf4ef281d896c421",
- "survivors": []
+ "sha": "a8605b6d7022f6824fb1ed9c6d2a24289e0c08bf",
+ "survivors": [
+  "aws_waste_finder.x_errant_positive_seconds__mutmut_14",
+  "aws_waste_finder.x_errant_severity_reaches__mutmut_14",
+  "aws_waste_finder.x\u01c1ErrantFormatter\u01c1_fill_text__mutmut_37",
+  "aws_waste_finder.x\u01c1ErrantFormatter\u01c1_fill_text__mutmut_38",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1_ec_check_flags__mutmut_23",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1_ec_check_flags__mutmut_26",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1_ec_check_flags__mutmut_48",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1error__mutmut_175",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1error__mutmut_177",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1error__mutmut_189",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1error__mutmut_191",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1error__mutmut_29",
+  "aws_waste_finder.x\u01c1ErrantParser\u01c1error__mutmut_31"
+ ]
 }
