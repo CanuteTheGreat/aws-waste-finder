@@ -6,7 +6,7 @@
 #   2. pipx from the Forgejo git URL pinned to the latest release tag -> --version == that tag
 #   3. the latest Forgejo release: every asset matches SHA256SUMS, the wheel installs and runs
 #   4. the single-file download from https://errant.solutions/downloads/ runs on a bare python
-#      and is byte-identical to this repo's default-branch file
+#      and is byte-identical to this repo's latest release tag (the site serves released tags; main may be ahead)
 # Homebrew and Scoop are exercised by the homebrew-errant-tools / scoop-errant-tools repos' CI.
 #
 #   ci/install-channels.sh [python-version]
@@ -57,8 +57,8 @@ for a in json.load(sys.stdin)[\"assets\"]: print(a[\"name\"], a[\"browser_downlo
 
   FILE=$(basename "$VPATH")
   cd /tmp && fetch -o "dl-$FILE" "https://errant.solutions/downloads/$FILE"
-  fetch -o "repo-$FILE" "$FORGEJO/CanuteTheGreat/$REPO/raw/branch/$MAIN/$VPATH"
-  cmp "dl-$FILE" "repo-$FILE" || { echo "CHANNEL FAILED: errant.solutions/downloads/$FILE differs from $MAIN"; exit 1; }
+  fetch -o "repo-$FILE" "$FORGEJO/CanuteTheGreat/$REPO/raw/tag/$TAG/$VPATH"
+  cmp "dl-$FILE" "repo-$FILE" || { echo "CHANNEL FAILED: errant.solutions/downloads/$FILE differs from the release $TAG"; exit 1; }
   DLPY=python
   if [ -n "$DEPS" ]; then
     # without them the tool must not crash with a traceback: --help may work (CLI standard: help never needs the deps);
@@ -74,7 +74,7 @@ for a in json.load(sys.stdin)[\"assets\"]: print(a[\"name\"], a[\"browser_downlo
     python -m venv /tmp/dl && /tmp/dl/bin/pip install -q --disable-pip-version-check $DEPS && DLPY=/tmp/dl/bin/python
   fi
   OUT=$($DLPY -I "dl-$FILE" --version); echo "direct download: $OUT"
-  [ "$OUT" = "$CMD $WANT" ] || { echo "CHANNEL FAILED: download printed \"$OUT\""; exit 1; }
+  [ "$OUT" = "$CMD ${TAG#v}" ] || { echo "CHANNEL FAILED: download printed \"$OUT\""; exit 1; }
   $DLPY -I "dl-$FILE" --help >/dev/null
   echo "INSTALL CHANNELS OK: pipx(main) pipx($TAG) release-assets direct-download"
 '
