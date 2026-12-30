@@ -38,8 +38,9 @@ real waste (see below).
 ## Install
 
 ```sh
-pipx install git+https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder.git        # latest release branch; puts `aws-waste-finder` on PATH
-pipx install git+https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder.git@v1.3.0  # a pinned release
+pipx install aws-waste-finder                                                              # from PyPI; puts `aws-waste-finder` on PATH
+pipx install git+https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder.git        # or straight from the source: the latest release branch
+pipx install git+https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder.git@v1.4.0  # a pinned release
 brew install canutethegreat/errant-tools/aws-waste-finder   # after: brew tap canutethegreat/errant-tools https://git.canutethegreat.com/CanuteTheGreat/homebrew-errant-tools
 scoop install errant-tools/aws-waste-finder                 # after: scoop bucket add errant-tools https://git.canutethegreat.com/CanuteTheGreat/scoop-errant-tools
 ```
@@ -48,12 +49,11 @@ Or download the single file (stdlib-only Python 3.8+; needs `boto3`) and run it 
 `curl -fsSLO https://errant.solutions/downloads/aws-waste-finder.py && python3 aws-waste-finder.py --help`.
 Every [release](https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder/releases) has a changelog, the wheel, the sdist and a `SHA256SUMS` file.
 The checksums are signed (`SHA256SUMS.asc`). Verify: `gpg --verify SHA256SUMS.asc SHA256SUMS` (key: https://errant.solutions/signing-key.asc, fingerprint `5439 3549 39B9 C055 2A68  E9BB E323 A6A3 AC0A 6506`, also in `keys/release-signing.asc`).
-Not on PyPI yet, so plain `pipx install aws-waste-finder` doesn't work until it's published there.
 
 ## Usage
 
 ```bash
-pipx install git+https://git.canutethegreat.com/CanuteTheGreat/aws-waste-finder.git   # brings boto3 along
+pipx install aws-waste-finder   # brings boto3 along
 aws-waste-finder --profile myprofile --region us-west-2
 aws-waste-finder --region us-east-1 --region eu-west-1
 aws-waste-finder --all-regions --json
