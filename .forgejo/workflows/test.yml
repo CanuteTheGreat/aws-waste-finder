@@ -19,6 +19,14 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  artifact-retention-lint:
+    name: Every upload-artifact step sets retention-days (ci/check-artifact-retention.py)
+    runs-on: colo-light-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 ci/check-artifact-retention.py --selftest
+          python3 ci/check-artifact-retention.py
   test:
     # colo-only lane (rw-man-01, ctg-infrastructure ci-runners/rw-man-colo): security-tool CI never
     # runs on the EC2 hosts rw-man-02..05 (GuardDuty). Light slots, so pushes don't queue behind mutation.
