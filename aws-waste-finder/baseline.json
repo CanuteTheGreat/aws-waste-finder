@@ -1,7 +1,7 @@
 {
  "id": "aws-waste-finder",
  "last_full": null,
- "sha": "a8605b6d7022f6824fb1ed9c6d2a24289e0c08bf",
+ "sha": "59cecdb3f89ff2f06b8e7d16a5f9b6e98a80f7c5",
  "survivors": [
   "aws_waste_finder.x_errant_positive_seconds__mutmut_14",
   "aws_waste_finder.x_errant_severity_reaches__mutmut_14",
